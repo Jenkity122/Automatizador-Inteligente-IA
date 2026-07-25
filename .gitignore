@@ -216,3 +216,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Entorno virtual
+venv/
+
+# Archivo de variables de entorno secretas
+.env
+
+# Base de datos local de SQLite
+*.db
