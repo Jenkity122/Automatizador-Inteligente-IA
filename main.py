@@ -52,7 +52,7 @@ if __name__ == "__main__":
     print("=== PIPELINE AUTOMÁTICO: BÚSQUEDA WEB ➔ SCRAPING ➔ IA ➔ SQLITE ===\n")
 
     # TEMA A BUSCAR (Puedes cambiarlo por lo que quieras consultar)
-    TEMA_BUSQUEDA = "Ultimas noticias sobre la guerra en Ucrania"
+    TEMA_BUSQUEDA = "Avances en inteligencia artificial y su impacto en la sociedad"
 
     # 1. PASO NUEVO: Buscar en la web los mejores links sobre el tema y extraer su contenido a .txt
     print(">>> Paso 1: Buscando noticias en la web como un usuario...")
@@ -70,8 +70,14 @@ if __name__ == "__main__":
 
         for ruta_archivo in archivos:
             nombre_archivo = os.path.basename(ruta_archivo)
-            print(f"--- Procesando: {nombre_archivo} ---")
+            print(f"--- Evaluando: {nombre_archivo} ---")
 
+            # 1. VERIFICACIÓN PREVIA: Si ya está en la base de datos, lo saltamos de inmediato
+            if db.existe_archivo(nombre_archivo):
+                print(f"[Aviso] '{nombre_archivo}' ya fue procesado con anterioridad. Saltando llamada a la IA...\n")
+                continue
+
+            # 2. Extraer el texto
             contenido = lector.extraer_texto(ruta_archivo)
 
             if not contenido:
@@ -79,13 +85,14 @@ if __name__ == "__main__":
                 continue
 
             try:
-                # Procesar con la IA
+                # 3. Procesar con la IA solo si es un archivo NUEVO
+                print(" Procesando con IA...")
                 resultado = procesar_texto_con_ia(contenido)
                 
                 print(f" Categoría: {resultado['categoria']}")
                 print(f" Resumen: {resultado['resumen']}")
 
-                # Guardar en SQLite
+                # 4. Guardar en SQLite
                 db.guardar_resultado(
                     texto_original=contenido[:500],
                     categoria=resultado["categoria"],

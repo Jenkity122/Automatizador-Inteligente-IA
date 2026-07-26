@@ -1,19 +1,18 @@
 import os
 import re
 import requests
-from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 from ddgs import DDGS
+from htmldate import find_date
 
 class WebSearcher:
-    """Clase encargada de buscar en la web, filtrar sitios prohibidos y extraer contenido."""
+    """Clase encargada de buscar en la web, filtrar páginas y extraer contenido con su fecha de publicación."""
 
     def __init__(self, carpeta_destino: str = "documentos", blacklist: list = None):
         self.carpeta_destino = carpeta_destino
         if not os.path.exists(self.carpeta_destino):
             os.makedirs(self.carpeta_destino)
             
-        # Lista de dominios/palabras clave baneadas por defecto si no se especifica ninguna
         if blacklist is None:
             self.blacklist = [
                 "facebook.com",
@@ -22,7 +21,8 @@ class WebSearcher:
                 "youtube.com",
                 "tiktok.com",
                 "pinterest.com",
-                "cnnespanol.cnn.com"
+                "cnnespanol.cnn.com",
+                "eltiempo.com"
             ]
         else:
             self.blacklist = [domain.lower() for domain in blacklist]
@@ -31,47 +31,58 @@ class WebSearcher:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
 
-    def _es_url_baneada(self, url: str) -> bool:
-        """Verifica si la URL o su dominio pertenecen a la lista negra."""
-        url_lower = url.lower()
-        # Extraer el nombre de dominio de la URL
-        dominio = urlparse(url_lower).netloc
-        
-        for baneado in self.blacklist:
-            if baneado in dominio or baneado in url_lower:
-                return True
-        return False
+    def _obtener_fecha_noticia(self, url: str) -> str:
+        """Intenta extraer la fecha de publicación de la URL usando htmldate."""
+        try:
+            # find_date analiza los metadatos HTML de la URL y devuelve la fecha en formato YYYY-MM-DD
+            fecha = find_date(url, original_date=True)
+            return fecha if fecha else "Fecha no detectada"
+        except Exception:
+            return "Fecha no detectada"
+
+    def _extraer_texto_de_url(self, url: str) -> str:
+        """Extrae el texto intentando con Jina Reader primero, y BeautifulSoup como respaldo."""
+        contenido = ""
+
+        # Intento 1: Jina Reader (Ideal para evitar bloqueos)
+        try:
+            jina_url = f"https://r.jina.ai/{url}"
+            response = requests.get(jina_url, headers=self.headers, timeout=10)
+            if response.status_code == 200 and len(response.text.strip()) >= 100:
+                contenido = response.text.strip()
+        except Exception:
+            pass # Si falla Jina, pasamos al plan B silenciosamente
+
+        # Intento 2: Scraping directo con BeautifulSoup (Respaldo si Jina devuelve vacío)
+        if not contenido or len(contenido) < 100:
+            try:
+                response = requests.get(url, headers=self.headers, timeout=10)
+                if response.status_code == 200:
+                    soup = BeautifulSoup(response.text, "html.parser")
+                    
+                    # Limpiar elementos irrelevantes
+                    for script_or_style in soup(["script", "style", "nav", "footer", "header", "aside"]):
+                        script_or_style.decompose()
+
+                    # Extraer párrafos con contenido útil
+                    parrafos = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 30]
+                    contenido = "\n\n".join(parrafos)
+            except Exception as e:
+                print(f"   [!] Error en scraping directo para {url}: {e}")
+
+        return contenido
 
     def _sanear_nombre_archivo(self, titulo: str) -> str:
         nombre_valido = re.sub(r'[^\w\s-]', '', titulo).strip()
         nombre_valido = re.sub(r'[-\s]+', '_', nombre_valido)
         return nombre_valido[:50]
 
-    def _extraer_texto_de_url(self, url: str) -> str:
-        try:
-            response = requests.get(url, headers=self.headers, timeout=10)
-            if response.status_code != 200:
-                return ""
-
-            soup = BeautifulSoup(response.text, "html.parser")
-
-            for script_or_style in soup(["script", "style", "nav", "footer", "header", "aside"]):
-                script_or_style.decompose()
-
-            parrafos = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 40]
-            return "\n\n".join(parrafos)
-        except Exception as e:
-            print(f"   [!] Error al descargar {url}: {e}")
-            return ""
-
     def buscar_y_descargar_noticias(self, query: str, limite: int = 3) -> list:
         print(f"[Buscador] Buscando en la web: '{query}'...")
-        
         archivos_creados = []
 
         try:
             with DDGS() as ddgs:
-                # Pedimos más resultados inicialmente por si algunos son descartados por la blacklist
                 resultados = list(ddgs.text(query, region="es-es", max_results=limite * 2))
 
             if not resultados:
@@ -81,26 +92,35 @@ class WebSearcher:
             procesados = 0
             for i, res in enumerate(resultados):
                 if procesados >= limite:
-                    break # Detenerse cuando hayamos alcanzado el límite de páginas válidas solicitadas
+                    break
 
                 titulo = res.get("title", f"Resultado_{i+1}")
                 link = res.get("href", "")
 
-                # 1. FILTRO DE LISTA NEGRA
-                if self._es_url_baneada(link):
-                    print(f"[Baneado] Omitiendo sitio en lista negra: {link}")
+                if any(baneado in link.lower() for baneado in self.blacklist):
                     continue
 
                 print(f"[Buscador] Extrayendo ({procesados + 1}/{limite}): {titulo}")
+                
+                # 1. Obtener la fecha de publicación
+                fecha_noticia = self._obtener_fecha_noticia(link)
                 print(f"           URL: {link}")
+                print(f"           Fecha de publicación: {fecha_noticia}")
 
+                # 2. Obtener el contenido del texto
                 contenido = self._extraer_texto_de_url(link)
 
-                if not contenido or len(contenido) < 100:
-                    print("   [!] Contenido insuficiente o bloqueado por el sitio. Saltando...\n")
+                if not contenido or len(contenido) < 40:
+                    print("   [!] Contenido insuficiente. Saltando...\n")
                     continue
 
-                contenido_final = f"Título: {titulo}\nFuente: {link}\n--- CONTENIDO WEB ---\n\n{contenido}"
+                # 3. Incluir la fecha en la estructura del texto para la IA
+                contenido_final = (
+                    f"Título: {titulo}\n"
+                    f"Fuente: {link}\n"
+                    f"Fecha Publicación: {fecha_noticia}\n"
+                    f"--- CONTENIDO WEB ---\n\n{contenido}"
+                )
 
                 nombre_archivo = f"search_{self._sanear_nombre_archivo(titulo)}.txt"
                 ruta_completa = os.path.join(self.carpeta_destino, nombre_archivo)
@@ -113,6 +133,6 @@ class WebSearcher:
                 procesados += 1
 
         except Exception as e:
-            print(f"[ERROR Buscador] Falló la conexión con el motor de búsqueda: {e}")
+            print(f"[ERROR Buscador] Falló la búsqueda: {e}")
 
         return archivos_creados
